@@ -851,11 +851,14 @@ function validateRuntime(data) {
 }
 
 function compactRuntime(data, { before, maxDetailed = 100, now = new Date().toISOString() } = {}) {
-  validateRuntime(data)
+  // Validate the copy: malformed acknowledgements are dropped from the output
+  // without mutating the caller's snapshot.
+  const result = copy(data)
+  validateRuntime(result)
   if (!isoTime(before)) throw new Error('Specify before as an ISO timestamp with a timezone')
   if (!isoTime(now)) throw new Error('Invalid compaction timestamp')
   if (!Number.isSafeInteger(maxDetailed) || maxDetailed < 0 || maxDetailed > 10000) throw new Error('maxDetailed must be an integer from 0 to 10000')
-  const result = copy(data), counts = { pending: 0, reviews: 0 }
+  const counts = { pending: 0, reviews: 0 }
   for (const collection of ['pending', 'reviews']) {
     const terminal = collection === 'pending' ? ['approved', 'discarded'] : ['completed', 'error', 'failed', 'cancelled', 'max-iterations', 'interrupted', 'unavailable']
     const detailed = Object.entries(data[collection]).filter(([, row]) => !row.compacted && terminal.includes(row.status) && isoTime(row.finishedAt))
@@ -940,7 +943,8 @@ async function apply(ctx, config) {
   // undefined is distinguishable from false only because Config leaves
   // backgroundReview.enabled without a default. Explicit config wins over the
   // runtime acknowledgement; otherwise the panel decision decides.
-  const REVIEW_CONFIGURED_ENABLED = config.backgroundReview?.enabled
+  const configuredEnabled = config.backgroundReview?.enabled
+  const REVIEW_CONFIGURED_ENABLED = configuredEnabled === true || configuredEnabled === false ? configuredEnabled : undefined
   const runtime = { unit: null, data: null, promise: null, error: null, errorCode: null, unknown: false }
   const reviewState = () => {
     if (REVIEW_CONFIGURED_ENABLED === true || REVIEW_CONFIGURED_ENABLED === false) {
@@ -1147,8 +1151,10 @@ async function apply(ctx, config) {
         let changed = ackDropped
         // Upgraded snapshots that already ran a review are treated as
         // acknowledged; otherwise "ask once" would silently stop a working
-        // install. Fresh snapshots stay unset until the owner decides.
-        if (REVIEW_CONFIGURED_ENABLED === undefined && !recovered.reviewAcknowledged
+        // install. A field that was present but invalid must stay unset and
+        // must never be promoted to "on" (fail closed). Fresh snapshots stay
+        // unset until the owner decides.
+        if (REVIEW_CONFIGURED_ENABLED === undefined && !hadAcknowledged && !recovered.reviewAcknowledged
           && Object.keys(recovered.reviews).some(key => key.startsWith('session:'))) {
           recovered.reviewAcknowledged = { decision: 'on', at: new Date().toISOString(), source: 'migration' }
           changed = true
@@ -1701,6 +1707,9 @@ async function apply(ctx, config) {
     {},
     (v) => JSON.stringify(v, null, 2),
     async (_args, _exec) => {
+      // Load runtime metadata so a persisted acknowledgement is reported
+      // correctly after restart; failures are still described below.
+      try { await enqueue(() => ensureRuntime()) } catch {}
       const backend = storageBackend()
       let handle = null
       let opening = null
@@ -1959,7 +1968,7 @@ async function apply(ctx, config) {
       path: '/hermes-memory/stats',
       handler: async (req, res) => {
         if (!authorize(req, res, 'GET')) return
-        try { await ensureReady(); await store.chain } catch (error) {
+        try { await enqueue(() => ensureRuntime()); await ensureReady(); await store.chain } catch (error) {
           json(res, 503, { ready: false, error: String(error.message || error) })
           return
         }

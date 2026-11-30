@@ -287,29 +287,38 @@ test('static: review status and pending approvals remain explicit and serialize 
   assert.equal(button(tree, '批准').props.disabled, false)
 })
 
-test('static: review awaiting acknowledgement shows one banner and posts both decisions', async () => {
-  const payload = { ...list(), backgroundReview: { enabled: false, acknowledged: false, interval: 10, status: 'awaiting-acknowledgement' } }
-  const h = fixture(async (_path, init) => JSON.parse(init.body).action === 'acknowledge-review'
-    ? response({ success: true })
-    : response(payload))
-  h.show()
-  await tick()
-  let tree = h.render()
-  assert.match(text(tree), /后台复盘默认开启/)
-  assert.match(text(tree), /典型每次复盘为 1 次模型请求/)
-  assert.match(text(tree), /16 次是多步工具与重试的上限/)
-  assert.doesNotMatch(text(tree), /后台复盘 · 已关闭/)
-  button(tree, '开启').props.onClick()
-  await tick()
-  const submitted = h.calls.map(([, init]) => JSON.parse(init.body)).filter(body => body.action === 'acknowledge-review')
-  assert.deepEqual(submitted[0], { action: 'acknowledge-review', decision: 'on' })
-  tree = h.render()
-  button(tree, '保持关闭').props.onClick()
-  await tick()
-  const decisions = h.calls.map(([, init]) => JSON.parse(init.body)).filter(body => body.action === 'acknowledge-review')
-  assert.deepEqual(decisions[1], { action: 'acknowledge-review', decision: 'off' })
-  h.dispose()
-})
+for (const [label, decision, expected] of [
+  ['开启', 'on', /后台复盘 · 每 10 轮用户对话 · 等待下一次复盘/],
+  ['保持关闭', 'off', /后台复盘 · 已关闭/],
+]) {
+  test(`static: review awaiting acknowledgement shows one banner, posts ${decision}, and clears it`, async () => {
+    const base = list()
+    let current = { ...base, backgroundReview: { enabled: false, acknowledged: false, interval: 10, status: 'awaiting-acknowledgement' } }
+    const h = fixture(async (_path, init) => {
+      const body = JSON.parse(init.body)
+      if (body.action === 'acknowledge-review') {
+        current = { ...base, backgroundReview: { enabled: decision === 'on', acknowledged: true, interval: 10, status: decision === 'on' ? 'idle' : 'disabled' } }
+        return response({ success: true })
+      }
+      return response(current)
+    })
+    h.show()
+    await tick()
+    let tree = h.render()
+    assert.match(text(tree), /后台复盘默认开启/)
+    assert.match(text(tree), /典型每次复盘为 1 次模型请求/)
+    assert.match(text(tree), /16 次是多步工具与重试的上限/)
+    assert.doesNotMatch(text(tree), /后台复盘 · 已关闭/)
+    button(tree, label).props.onClick()
+    await tick()
+    const submitted = h.calls.map(([, init]) => JSON.parse(init.body)).filter(body => body.action === 'acknowledge-review')
+    assert.deepEqual(submitted[0], { action: 'acknowledge-review', decision })
+    tree = h.render()
+    assert.doesNotMatch(text(tree), /后台复盘默认开启/)
+    assert.match(text(tree), expected)
+    h.dispose()
+  })
+}
 
 test('static: review acknowledgement banner is localized', async () => {
   const payload = { ...list(), backgroundReview: { enabled: false, acknowledged: false, interval: 10, status: 'awaiting-acknowledgement' } }

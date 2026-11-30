@@ -105,6 +105,10 @@ test('review acknowledgement is typed, dropped fail-closed, and survives valid c
     const data = { ...empty(), reviewAcknowledged: bad }
     assert.equal(Object.hasOwn(validateRuntime(data), 'reviewAcknowledged'), false)
   }
+  const malformed = { ...empty(), reviewAcknowledged: { decision: 'yes', at: old, source: 'owner-ui' } }
+  const original = structuredClone(malformed)
+  assert.equal(compactRuntime(malformed, options).data.reviewAcknowledged, undefined)
+  assert.deepEqual(malformed, original, 'compaction must not mutate its input')
 })
 
 test('malformed metadata, non-ISO cutoffs and invalid allowances fail before any mutation', () => {

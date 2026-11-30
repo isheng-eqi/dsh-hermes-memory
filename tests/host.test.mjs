@@ -700,11 +700,12 @@ for (const mode of ['static', 'dynamic']) {
 }
 
 function scriptedLlm(responses) {
-  const requests = []
+  const requests = [], prepareCalls = []
   let index = 0
   return {
-    requests,
+    requests, prepareCalls,
     async prepareCall(config, signal) {
+      prepareCalls.push({ config, signal })
       return { config, async *stream(request) {
         requests.push(request)
         const response = responses[index++] ?? 'Nothing to save.'
@@ -1149,6 +1150,7 @@ test('static: fresh install awaits review acknowledgement and sends zero review 
   const llm = scriptedLlm(['Nothing to save.'])
   const h = await mount(t, 'static', { llm })
   for (let turn = 1; turn <= 10; turn++) await completeTurn(h, turn)
+  assert.equal(llm.prepareCalls.length, 0)
   assert.equal(llm.requests.length, 0)
   const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
   assert.equal(listed.status, 200)
@@ -1162,7 +1164,7 @@ test('static: panel acknowledgement on persists, is idempotent, and enables one 
   const llm = scriptedLlm(['Nothing to save.'])
   const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
   await completeTurn(h, 1)
-  assert.equal(llm.requests.length, 0)
+  assert.equal(llm.prepareCalls.length, 0)
   const first = await h.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'on' } })
   assert.equal(first.status, 200)
   const firstRecord = h.runtime().global.reviewAcknowledged
@@ -1174,6 +1176,7 @@ test('static: panel acknowledgement on persists, is idempotent, and enables one 
   assert.equal(Object.keys(h.runtime().global).filter(key => key === 'reviewAcknowledged').length, 1)
   assert.ok(Date.parse(h.runtime().global.reviewAcknowledged.at) >= Date.parse(firstRecord.at))
   await completeTurn(h, 2)
+  assert.equal(llm.prepareCalls.length, 1)
   assert.equal(llm.requests.length, 1)
   const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
   assert.equal(listed.value.backgroundReview.enabled, true)
@@ -1189,6 +1192,7 @@ test('static: panel keep-off persists, suppresses the banner, and sends zero rev
   assert.equal(h.runtime().global.reviewAcknowledged.decision, 'off')
   await completeTurn(h, 2)
   await completeTurn(h, 3)
+  assert.equal(llm.prepareCalls.length, 0)
   assert.equal(llm.requests.length, 0)
   const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
   assert.equal(listed.value.backgroundReview.status, 'disabled')
@@ -1196,14 +1200,45 @@ test('static: panel keep-off persists, suppresses the banner, and sends zero rev
   assert.equal(listed.value.backgroundReview.acknowledged, true)
   const invalid = await h.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'maybe' } })
   assert.equal(invalid.status, 400)
+  // D3: "keep off" survives a plugin restart and still sends no requests.
+  const saved = h.runtime().global
+  await h.dispose()
+  const reloadedLlm = scriptedLlm(['Nothing to save.'])
+  const reloaded = await mount(t, 'static', { llm: reloadedLlm, config: { backgroundReview: { interval: 1 } }, runtime: saved })
+  const debug = await reloaded.call('memory_debug')
+  assert.equal(debug.backgroundReview.status, 'disabled')
+  assert.equal(debug.backgroundReview.acknowledged, true)
+  await completeTurn(reloaded, 1)
+  await completeTurn(reloaded, 2)
+  assert.equal(reloadedLlm.prepareCalls.length, 0)
+  const reloadedList = await reloaded.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(reloadedList.value.backgroundReview.status, 'disabled')
 })
 
 test('static: explicit enabled true skips acknowledgement records and keeps the previous review schedule', async t => {
   const llm = scriptedLlm(['Nothing to save.'])
   const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
   await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 1)
   assert.equal(llm.requests.length, 1)
   assert.equal(h.runtime().global.reviewAcknowledged, undefined)
+})
+
+test('static: explicit enabled false overrides a persisted acknowledgement record', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', {
+    llm, config: { backgroundReview: { enabled: false, interval: 1 } },
+    runtime: { format: 1, pending: {}, reviews: {}, reviewAcknowledged: { decision: 'on', at: '2026-01-01T00:00:00.000Z', source: 'owner-ui' } },
+  })
+  await completeTurn(h, 1)
+  await completeTurn(h, 2)
+  assert.equal(llm.prepareCalls.length, 0)
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.value.backgroundReview.status, 'disabled')
+  assert.equal(listed.value.backgroundReview.enabled, false)
+  assert.equal(listed.value.backgroundReview.acknowledged, true)
+  const stats = await h.request('/hermes-memory/stats', { method: 'GET' })
+  assert.equal(stats.value.backgroundReview.status, 'disabled')
 })
 
 test('static: upgrade with existing review records migrates to acknowledged and keeps reviews running', async t => {
@@ -1220,18 +1255,23 @@ test('static: upgrade with existing review records migrates to acknowledged and 
   assert.deepEqual(h.runtime().global.reviewAcknowledged.decision, 'on')
   assert.equal(h.runtime().global.reviewAcknowledged.source, 'migration')
   await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 1)
   assert.equal(llm.requests.length, 1)
 })
 
-test('static: malformed acknowledgement is dropped, stays unset, and persists the cleanup', async t => {
+test('static: malformed acknowledgement is dropped, stays unset even with review history, and persists the cleanup', async t => {
   const llm = scriptedLlm(['Nothing to save.'])
   const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } }, runtime: {
-    format: 1, pending: {}, reviews: {}, reviewAcknowledged: { decision: 'yes', at: 'not-a-date', source: 'owner-ui' },
+    format: 1, pending: {}, reviews: {
+      'session:legacy': { sessionId: 'legacy', turn: 10, status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z' },
+    }, reviewAcknowledged: { decision: 'yes', at: 'not-a-date', source: 'owner-ui' },
   } })
   const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
   assert.equal(listed.status, 200)
   assert.equal(listed.value.backgroundReview.status, 'awaiting-acknowledgement')
   assert.equal(h.runtime().global.reviewAcknowledged, undefined)
+  assert.ok(h.runtime().global.reviews['session:legacy'])
   await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 0)
   assert.equal(llm.requests.length, 0)
 })
