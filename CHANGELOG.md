@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Disclose in both README install notices that each background review sends the available conversation text up to the triggering turn (user messages, assistant replies, and text from tool results) and saved context from enabled memory banks to the review model, and that a separately configured review provider receives that content. Thanks to [@crwvrosenblum](https://github.com/crwvrosenblum) for the documentation in [PR #28](https://github.com/isheng-eqi/dsh-hermes-memory/pull/28).
+
 ## 2.1.0 — 2026-11-27
 
 - Support the current DSH `connection.admit` authentication surface through optional `connection.authentication` injection, alongside the older `connection.requestRejection` path; this fixes panel HTTP routes reporting `auth_service_unavailable` on DSH 0.2.3 without requiring connection services in TUI/headless hosts. The dynamic Host sandbox, which withholds `ctx.inject`, keeps the legacy path.
