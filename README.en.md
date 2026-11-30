@@ -4,9 +4,9 @@
 
 An adaptation of [Hermes built-in memory](https://github.com/NousResearch/hermes-agent/tree/c0c4357744d1a6994d332b826aea4c77fcccaf38) for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), with two bounded memory banks, frozen session snapshots, atomic curation, and periodic background review.
 
-> **Before installing — model usage: the v2.0.0 static bundle enables independent background review by default. Reviews make additional LLM requests and consume model quota; paid models may incur additional charges.**
+> **Before installing — model usage: the v2.1.0 static bundle enables independent background review by default. Reviews make additional LLM requests and consume model quota; paid models may incur additional charges.**
 >
-> - By default, a review follows a qualifying response at each multiple of 10 genuine user turns and inherits the triggering turn's model. Each review allows at most 16 additional model requests, with a default model-loop time budget of 120 seconds. These are limits and a budget, not fixed request counts or prices.
+> - By default, a review follows a qualifying response at each multiple of 10 genuine user turns and inherits the triggering turn's model. **In normal operation a review makes 1 additional model request when nothing is worth saving, or 2 when applying a single-bank update**; 16 is the retry and multi-step ceiling, not an expected count, with a default model-loop time budget of 120 seconds. These are limits and a budget, not fixed request counts or prices.
 > - To disable independent background review, set `backgroundReview.enabled: false` in the plugin configuration; see the nested YAML example in [Configure background review](#configure-background-review). Main-agent curation and injected memory still consume tokens, so disabling review does not eliminate model usage.
 > - Cost depends on the model, conversation length, and actual request count. The bank character budgets do not cap total tokens or cost; see [Resource boundaries](#resource-boundaries-for-extension-authors).
 > - Each review sends available conversation text up to the triggering turn (user messages, assistant replies, and text from tool results) and saved context from enabled memory banks to the review model.
@@ -17,7 +17,7 @@ The implementation is based on Hermes commit `c0c4357744d1a6994d332b826aea4c77fc
 
 ## Install and use
 
-Install or enable the bundle in the DSH plugin manager, refresh the existing DSH page, and click **记忆** (Memory) at the bottom of the sidebar. A source installation uses the package directory. For the published package:
+Install or enable the bundle in the DSH plugin manager, refresh the existing DSH page, and click **记忆** (Memory) in the sidebar navigation. A source installation uses the package directory. For the published package:
 
 ```sh
 dsh plugin --profile web add dsh-hermes-memory
@@ -25,17 +25,17 @@ dsh plugin --profile web add dsh-hermes-memory
 
 The plugin requires `tools`, `timer`, `sessionProjections`, and a JSON storage backend. The Web profile already includes the storage components; do not declare duplicate storage rows. If storage is unavailable, the plugin returns an error instead of replacing existing data with an empty store.
 
-The implementation verification record covers DSH `0.2.2-alpha.2`, Node `24.22.2`, and the current v4 session format. The package's peer dependency ranges do not guarantee runtime compatibility with every matching version.
+Verified in an isolated Web profile with DSH `0.2.3-alpha.2` and Node `24.22.2`: the global panel loaded and a memory entry was added. The earlier v2.0.0 `0.2.2-alpha.2` verification record remains in the [implementation and verification record](docs/2026-11-11_hermes-memory-implementation-report.md). The package's peer dependency ranges do not guarantee runtime compatibility with every matching version.
 
-![Memory panel showing synthetic offline entries, storage status, and row actions](docs/panel.png)
+![Memory global panel showing synthetic offline entries, storage status, and row actions](docs/panel.png)
 
-The panel follows the interface language selected in DSH settings: Chinese locales (zh, zh-CN, zh-TW, …) show Simplified Chinese and every other language shows English, matching DSH's own English fallback. Hosts without the locale service keep the Simplified Chinese panel. The dynamic statistics card follows the same setting and stays in English without it. Error details returned by the server are shown verbatim. The panel supports Escape to close, trapped Tab navigation, focus restoration to its opener, and entry-specific accessible action names.
+The Memory page is a DSH global main panel rather than a full-screen overlay, so Escape, Tab, and page switching remain owned by the DSH shell. It follows the interface language selected in DSH settings: Chinese locales (zh, zh-CN, zh-TW, …) show Simplified Chinese and every other language shows English, matching DSH's own English fallback. Hosts without the locale service keep the Simplified Chinese panel. The dynamic statistics card follows the same setting and stays in English without it. Error details returned by the server are shown verbatim, and entry actions have entry-specific accessible names.
 
 ### Observe automatic memory
 
 1. State a durable fact during a normal conversation, such as “Use Chinese for all future conversations.” A one-off task requirement does not automatically become a lasting preference.
 2. The main model can save memory at any time. By default, background review also runs when the genuine user-turn count reaches a multiple of 10 and that turn completes normally. Tool calls and automatic continuation messages do not advance the user-turn count.
-3. Refresh the Memory panel to inspect background status, both banks, and pending changes. By default, background additions can be saved directly (when `writeApproval: true` is enabled, background additions are also staged as pending proposals); changes to existing entries and deletions always require approval.
+3. Open the Memory page from the sidebar navigation and refresh it to inspect background status, both banks, and pending changes. By default, background additions can be saved directly (when `writeApproval: true` is enabled, background additions are also staged as pending proposals); changes to existing entries and deletions always require approval.
 4. The current session retains the frozen snapshot captured on its first read. New sessions receive updated memory. Use `memory_list` to read the current store during an existing session.
 
 A turn counts at most one genuine user message. A review also requires a genuine user message in the triggering turn, successful turn completion, and a nonempty final text response without tool calls. Cancelled or failed turns, empty responses, and responses with unfinished tool calls do not trigger review; any genuine user message already received in those turns still counts toward the interval. Ordinary subagents do not trigger automatic review. Only one review runs per session at a time; later triggers encountered while it is running are skipped rather than queued for replay.
@@ -138,6 +138,22 @@ backgroundReview:
 When a different provider or model is selected, the previous model's reasoning effort and output token limit are not imposed on it; the target adapter's defaults apply. The 16-request limit bounds the plugin's model loop. Internal network retries in the host or model adapter are controlled by their own settings and are not counted by this loop. Each review sends the conversation text captured at the trigger and the currently enabled memory banks. Token usage and cost depend on context length, model, and the actual number of requests.
 
 A background error does not fail normal chat. Failure status remains visible. The same claimed trigger is not automatically replayed after reload; a later interval can try again. A successful earlier write is not rolled back if a later review request fails.
+
+### Inspect background review usage
+
+After each review the plugin writes that review's result back into the runtime data (the same storage unit as the memory banks, under `reviews`), including the usage the host reported and the tool-call count:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `completed` on success; `failed` / `error` / `unavailable` / `aborted` / `interrupted` / `max-iterations` / `max-tokens` for failures, cancellation, or limit stops |
+| `iterations` / `toolCalls` | Model requests and tool calls in this review |
+| `writes` / `pending` | Successful `memory` write calls, and calls staged as pending proposals; one call can contain multiple operations |
+| `usage` | Host-reported `inputTokens` / `outputTokens` / `totalTokens`; present only when the host reports usage |
+| `error` | Failure reason (truncated to 500 characters); `null` on success |
+
+`usage` is recorded only when the host adapter reports usage events. One review record is retained per session (`reviews['session:<id>']`), so this field shows the order of magnitude of a single review; it is **not** a cumulative billing ledger — take cumulative figures from the host's own model-usage accounting.
+
+To estimate your own cost: run a stretch of real turns, collect the latest `usage` record from several sessions, scale by the real `interval` against your own turn frequency, then apply your model's price. This documentation does not publish per-unit prices or cost estimates: total cost depends on the model, context length and actual request count, and the bank character budgets cap neither tokens nor cost.
 
 ### Resource boundaries for extension authors
 
