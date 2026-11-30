@@ -671,11 +671,14 @@ function createReviewScheduler({ ctx, projection, settings, enabledBanks, claimR
   const tasks = new Set()
   let disposed = false
   const nativeCancellation = typeof AbortController === 'function'
-  let last = { status: !settings.enabled ? 'disabled' : nativeCancellation ? 'idle' : 'unavailable',
-    error: settings.enabled && !nativeCancellation ? 'supported-native-install-only: dynamic sandbox has no native AbortController' : null }
+  const stateOf = () => typeof settings.state === 'function'
+    ? settings.state()
+    : { enabled: settings.enabled !== false, acknowledged: true, known: true }
+  let last = { status: 'idle', error: null }
   const copy = value => JSON.parse(JSON.stringify(value))
   const observe = (session, event) => {
-    if (disposed || !nativeCancellation || !settings.enabled || enabledBanks.length === 0 || settings.interval === 0 || event.type !== 'turn/end') return
+    const review = stateOf()
+    if (disposed || !nativeCancellation || (review.known && !review.enabled) || enabledBanks.length === 0 || settings.interval === 0 || event.type !== 'turn/end') return
     const header = session.header || {}
     if (header.origin === 'subagent' || (header.delegationDepth || 0) > 0) return
     const state = projection.stateOf(session)
@@ -755,7 +758,15 @@ function createReviewScheduler({ ctx, projection, settings, enabledBanks, claimR
   }
   const off = ctx.on('session/event', observe)
   return {
-    status: () => ({ ...last, ...(active.size ? { status: 'running', error: null } : {}), enabled: settings.enabled, interval: settings.interval, active: active.size }),
+    status: () => {
+      const state = stateOf()
+      const base = { ...last, enabled: state.enabled, acknowledged: state.acknowledged, interval: settings.interval, active: active.size }
+      if (!nativeCancellation) return { ...base, status: 'unavailable', error: 'supported-native-install-only: dynamic sandbox has no native AbortController' }
+      if (!state.known || !state.acknowledged) return { ...base, status: 'awaiting-acknowledgement', error: null }
+      if (!state.enabled) return { ...base, status: 'disabled', error: null }
+      if (active.size) return { ...base, status: 'running', error: null }
+      return base
+    },
     async drain() { await Promise.allSettled([...tasks]) },
     async dispose() {
       disposed = true
@@ -773,6 +784,11 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const copy = value => JSON.parse(JSON.stringify(value))
 const banks = ['memory', 'user']
 const isoTime = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))
+const reviewAckSources = ['owner-ui', 'migration']
+const validReviewAcknowledged = value => isObject(value)
+  && (value.decision === 'on' || value.decision === 'off')
+  && isoTime(value.at)
+  && reviewAckSources.includes(value.source)
 const canonical = value => {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
   if (isObject(value)) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}'
@@ -825,6 +841,11 @@ function validateRuntime(data) {
   }
   for (const [key, record] of Object.entries(data.reviews)) {
     if (!isObject(record) || typeof record.status !== 'string' || !Number.isSafeInteger(record.turn) || record.turn < 0) throw new Error('Malformed review claim: ' + key)
+  }
+  // A malformed acknowledgement only affects one default. Drop it and fall
+  // back to "unset" (fail-closed) instead of quarantining the whole runtime.
+  if (Object.hasOwn(data, 'reviewAcknowledged') && !validReviewAcknowledged(data.reviewAcknowledged)) {
+    delete data.reviewAcknowledged
   }
   return data
 }
@@ -916,8 +937,27 @@ async function apply(ctx, config) {
   const BANKS = ['memory', 'user']
   const LIMITS = { memory: config.memoryCharLimit ?? 2200, user: config.userCharLimit ?? 1375 }
   const ENABLED_BANKS = BANKS.filter(bank => config[bank + 'Enabled'] !== false)
+  // undefined is distinguishable from false only because Config leaves
+  // backgroundReview.enabled without a default. Explicit config wins over the
+  // runtime acknowledgement; otherwise the panel decision decides.
+  const REVIEW_CONFIGURED_ENABLED = config.backgroundReview?.enabled
+  const runtime = { unit: null, data: null, promise: null, error: null, errorCode: null, unknown: false }
+  const reviewState = () => {
+    if (REVIEW_CONFIGURED_ENABLED === true || REVIEW_CONFIGURED_ENABLED === false) {
+      return { enabled: REVIEW_CONFIGURED_ENABLED, acknowledged: true, known: true, source: 'config' }
+    }
+    const ack = runtime.data?.reviewAcknowledged
+    if (ack && (ack.decision === 'on' || ack.decision === 'off')) {
+      return { enabled: ack.decision === 'on', acknowledged: true, known: true, source: ack.source, at: ack.at }
+    }
+    // Before runtime metadata is loaded an upgraded snapshot may still migrate
+    // to "on"; the scheduler must let the first eligible trigger load it.
+    return { enabled: false, acknowledged: false, known: runtime.data !== null, source: null }
+  }
   const REVIEW = {
-    enabled: config.backgroundReview?.enabled !== false,
+    get enabled() { return reviewState().enabled },
+    get acknowledged() { return reviewState().acknowledged },
+    state: reviewState,
     interval: config.backgroundReview?.interval ?? config.nudgeInterval ?? 10,
     maxIterations: Math.max(1, Math.min(config.backgroundReview?.maxIterations ?? 16, 16)),
     timeoutMs: Math.max(1, config.backgroundReview?.timeoutMs ?? 120000),
@@ -974,7 +1014,6 @@ async function apply(ctx, config) {
   const failures = new Map() // sessionId -> consolidation failure count this turn
   let lastOpenAttemptAt = 0
   let scheduler = null
-  const runtime = { unit: null, data: null, promise: null, error: null, errorCode: null, unknown: false }
   const ownedStorage = { backend: null, promise: null }
   const projection = await ctx.sessionProjections.register({
     key: 'hermesMemory', stateVersion: 2,
@@ -1101,9 +1140,19 @@ async function apply(ctx, config) {
       try {
         const snap = await unit.loadAll()
         const data = snap.global === null ? { format: 1, pending: {}, reviews: {} } : snap.global
+        const hadAcknowledged = Object.hasOwn(data, 'reviewAcknowledged')
         validateRuntime(data)
+        const ackDropped = hadAcknowledged && !Object.hasOwn(data, 'reviewAcknowledged')
         const recovered = cloneJson(data)
-        let changed = false
+        let changed = ackDropped
+        // Upgraded snapshots that already ran a review are treated as
+        // acknowledged; otherwise "ask once" would silently stop a working
+        // install. Fresh snapshots stay unset until the owner decides.
+        if (REVIEW_CONFIGURED_ENABLED === undefined && !recovered.reviewAcknowledged
+          && Object.keys(recovered.reviews).some(key => key.startsWith('session:'))) {
+          recovered.reviewAcknowledged = { decision: 'on', at: new Date().toISOString(), source: 'migration' }
+          changed = true
+        }
         for (const record of Object.values(recovered.reviews)) if (record.status === 'running') {
           record.status = 'interrupted'; record.error = 'Previous plugin instance stopped during review'; record.finishedAt = new Date().toISOString(); changed = true
         }
@@ -1142,6 +1191,7 @@ async function apply(ctx, config) {
   const pendingCount = () => pendingRecords().length
   const claimReview = (sessionId, turn, provenance) => enqueue(async () => {
     await ensureRuntime()
+    if (!reviewState().enabled) return false
     if (store.disposed || !store.ready) { await ensureReady(); if (store.disposed) return false }
     const key = 'session:' + sessionId
     if ((runtime.data.reviews[key]?.turn ?? -1) >= turn) return false
@@ -1164,6 +1214,15 @@ async function apply(ctx, config) {
       ...(Object.keys(usage).length ? { usage } : {}),
       error: result.error ? String(result.error).slice(0, 500) : null }
     await saveRuntime(data)
+  })
+  const acknowledgeReview = decision => enqueue(async () => {
+    await ensureRuntime()
+    if (decision !== 'on' && decision !== 'off') return { success: false, error: 'Specify an acknowledgement decision: on or off' }
+    // Repeated submissions are idempotent: one durable record, refreshed time.
+    const data = cloneJson(runtime.data)
+    data.reviewAcknowledged = { decision, at: new Date().toISOString(), source: 'owner-ui' }
+    await saveRuntime(data)
+    return { success: true, decision }
   })
 
   // ---------------- 存储（单一持有者，失败不覆盖） ----------------
@@ -1936,6 +1995,15 @@ async function apply(ctx, config) {
           }
           if (input.bank !== undefined && !BANKS.includes(input.bank)) {
             json(res, 400, { success: false, error: 'Unknown memory bank' })
+            return
+          }
+          if (input.action === 'acknowledge-review') {
+            if (input.decision !== 'on' && input.decision !== 'off') {
+              json(res, 400, { success: false, error: 'decision must be on or off' })
+              return
+            }
+            const out = await acknowledgeReview(input.decision)
+            json(res, out.success ? 200 : 422, out)
             return
           }
           if (input.expectedVersion !== undefined && (!['replace', 'remove'].includes(input.action)

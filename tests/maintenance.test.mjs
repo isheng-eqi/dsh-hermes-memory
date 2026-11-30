@@ -91,6 +91,22 @@ test('default detailed allowance bounds eligible old payloads without deleting a
   assert.ok(Buffer.byteLength(JSON.stringify(compacted.data)) < Buffer.byteLength(JSON.stringify(data)))
 })
 
+test('review acknowledgement is typed, dropped fail-closed, and survives valid compaction', () => {
+  const good = { ...empty(), reviewAcknowledged: { decision: 'on', at: old, source: 'migration' } }
+  assert.deepEqual(validateRuntime(structuredClone(good)).reviewAcknowledged, good.reviewAcknowledged)
+  assert.deepEqual(compactRuntime(good, options).data.reviewAcknowledged, good.reviewAcknowledged)
+  for (const bad of [
+    'yes', null, [],
+    { decision: 'maybe', at: old, source: 'owner-ui' },
+    { decision: 'on', at: '2026-01-01', source: 'owner-ui' },
+    { decision: 'on', at: old, source: 'someone-else' },
+    { decision: 'on', at: old },
+  ]) {
+    const data = { ...empty(), reviewAcknowledged: bad }
+    assert.equal(Object.hasOwn(validateRuntime(data), 'reviewAcknowledged'), false)
+  }
+})
+
 test('malformed metadata, non-ISO cutoffs and invalid allowances fail before any mutation', () => {
   for (const data of [null, {}, { ...empty(), pending: [] }, { ...empty(), pending: { p: null } }, { ...empty(), reviews: { r: { status: 'completed', turn: -1 } } },
     { ...empty(), pending: { p: { status: 'pending', pins: [{ seq: -1, operation: 0 }] } } }]) assert.throws(() => validateRuntime(data), /Malformed/)

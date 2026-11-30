@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Address [#30](https://github.com/isheng-eqi/dsh-hermes-memory/issues/30): add the three-state background-review acknowledgement agreed for [#26](https://github.com/isheng-eqi/dsh-hermes-memory/issues/26) point 3. A fresh snapshot with no explicit `backgroundReview.enabled` starts as `awaiting-acknowledgement`, sends zero review requests, and shows a one-time Memory panel confirmation with **Enable** / **Keep off**. The decision is stored as typed `reviewAcknowledged` metadata beside `pending` / `reviews` and fails closed to unset; explicit config wins; snapshots that already contain review records migrate to acknowledged (`source: migration`). Thanks to [@kuangmi-bit](https://github.com/kuangmi-bit) for the design.
+
 ## 2.1.0 — 2026-11-27
 
 - Support the current DSH `connection.admit` authentication surface through optional `connection.authentication` injection, alongside the older `connection.requestRejection` path; this fixes panel HTTP routes reporting `auth_service_unavailable` on DSH 0.2.3 without requiring connection services in TUI/headless hosts. The dynamic Host sandbox, which withholds `ctx.inject`, keeps the legacy path.
