@@ -1259,6 +1259,20 @@ test('static: upgrade with existing review records migrates to acknowledged and 
   assert.equal(llm.requests.length, 1)
 })
 
+test('static: null enabled behaves like unset and still migrates review history', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: null, interval: 1 } }, runtime: {
+    format: 1, pending: {}, reviews: {
+      'session:legacy': { sessionId: 'legacy', turn: 10, status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z' },
+    },
+  } })
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.value.backgroundReview.enabled, true)
+  assert.equal(h.runtime().global.reviewAcknowledged.source, 'migration')
+  await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 1)
+})
+
 test('static: malformed acknowledgement is dropped, stays unset even with review history, and persists the cleanup', async t => {
   const llm = scriptedLlm(['Nothing to save.'])
   const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } }, runtime: {
