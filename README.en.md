@@ -4,9 +4,9 @@
 
 An adaptation of [Hermes built-in memory](https://github.com/NousResearch/hermes-agent/tree/c0c4357744d1a6994d332b826aea4c77fcccaf38) for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), with two bounded memory banks, frozen session snapshots, atomic curation, and periodic background review.
 
-> **Before installing — model usage: the v2.1.0 static bundle enables independent background review by default. Reviews make additional LLM requests and consume model quota; paid models may incur additional charges.**
+> **Before installing — model usage: the v2.1.0 static bundle enables independent background review by default. Reviews make additional LLM requests and consume model quota; paid models may incur additional charges. A fresh installation asks for one-time confirmation in the Memory panel before any review request is sent.**
 >
-> - By default, a review follows a qualifying response at each multiple of 10 genuine user turns and inherits the triggering turn's model. **In normal operation a review makes 1 additional model request when nothing is worth saving, or 2 when applying a single-bank update**; 16 is the retry and multi-step ceiling, not an expected count, with a default model-loop time budget of 120 seconds. These are limits and a budget, not fixed request counts or prices.
+> - After confirmation, a review follows a qualifying response at each multiple of 10 genuine user turns and inherits the triggering turn's model. **In normal operation a review makes 1 additional model request when nothing is worth saving, or 2 when applying a single-bank update**; 16 is the retry and multi-step ceiling, not an expected count, with a default model-loop time budget of 120 seconds. These are limits and a budget, not fixed request counts or prices.
 > - To disable independent background review, set `backgroundReview.enabled: false` in the plugin configuration; see the nested YAML example in [Configure background review](#configure-background-review). Main-agent curation and injected memory still consume tokens, so disabling review does not eliminate model usage.
 > - Cost depends on the model, conversation length, and actual request count. The bank character budgets do not cap total tokens or cost; see [Resource boundaries](#resource-boundaries-for-extension-authors).
 > - Each review sends available conversation text up to the triggering turn (user messages, assistant replies, and text from tool results) and saved context from enabled memory banks to the review model.
@@ -34,7 +34,7 @@ The Memory page is a DSH global main panel rather than a full-screen overlay, so
 ### Observe automatic memory
 
 1. State a durable fact during a normal conversation, such as “Use Chinese for all future conversations.” A one-off task requirement does not automatically become a lasting preference.
-2. The main model can save memory at any time. By default, background review also runs when the genuine user-turn count reaches a multiple of 10 and that turn completes normally. Tool calls and automatic continuation messages do not advance the user-turn count.
+2. The main model can save memory at any time. Once background review is confirmed on, it runs by default when the genuine user-turn count reaches a multiple of 10 and that turn completes normally. Tool calls and automatic continuation messages do not advance the user-turn count.
 3. Open the Memory page from the sidebar navigation and refresh it to inspect background status, both banks, and pending changes. By default, background additions can be saved directly (when `writeApproval: true` is enabled, background additions are also staged as pending proposals); changes to existing entries and deletions always require approval.
 4. The current session retains the frozen snapshot captured on its first read. New sessions receive updated memory. Use `memory_list` to read the current store during an existing session.
 
@@ -90,6 +90,8 @@ backgroundReview:
   enabled: false
 ```
 
+When a fresh installation has no explicit `backgroundReview.enabled`, background review starts in an `awaiting-acknowledgement` state: it sends no review requests, and the Memory panel shows a one-time confirmation with **Enable** and **Keep off**. The choice is stored in the runtime metadata field `reviewAcknowledged` (`decision` / `at` / `source`), adding no storage file; repeated submissions only refresh the time and source. Explicit configuration wins over that record: `enabled: true` enables review directly and `enabled: false` disables it directly, and neither writes an acknowledgement record. An upgraded snapshot that already has review records is treated as acknowledged (`source: migration`) so an existing install is not silently stopped; the status payload and Memory panel expose the acknowledgement source and mark a migrated auto-enable. Headless deployments without a panel should use explicit `enabled: true` / `false`.
+
 **For background review, consider a separate, tested low-cost tool model so an expensive foreground model is not inherited unintentionally.** Set both `provider` and `model` in the same plugin entry:
 
 ```yaml
@@ -107,7 +109,7 @@ These names are placeholders: replace them with provider and model IDs already c
 
 Omitting both `provider` and `model` still inherits the triggering turn's model, parameters, and associated costs. Configure both together. If an explicit review model fails, review reports an error instead of falling back to the foreground model; the foreground session's model is unchanged. The compatible default does not select a provider or send conversations to a new provider on the user's behalf.
 
-Full default configuration example (`enabled: true` enables background review):
+Full configuration example (explicit `enabled: true` enables background review directly and skips first-use confirmation):
 
 ```yaml
 memoryCharLimit: 2200
@@ -128,7 +130,7 @@ backgroundReview:
 | `memoryEnabled` / `userEnabled` | Disable model reads, snapshots, and writes for the corresponding bank while retaining its stored data for administration |
 | `nudgeInterval` | Legacy name for the background review interval in user turns; default 10. `0` disables periodic triggers unless a separate interval overrides it |
 | `backgroundReview.interval` | Overrides `nudgeInterval`; `0` disables periodic triggers |
-| `backgroundReview.enabled` | Default `true`; `false` disables automatic review while leaving main-model memory writes available |
+| `backgroundReview.enabled` | Absent with no acknowledgement record means `awaiting-acknowledgement` and sends no review requests; `true` / `false` explicitly enable or disable review and take precedence over the panel decision. Upgraded snapshots with existing review records are automatically acknowledged |
 | `backgroundReview.provider` / `model` | Set both to select a separate review model; omit both to inherit the actual model and parameters of the triggering turn |
 | `backgroundReview.maxIterations` | Default 16, clamped to 1–16; maximum model requests per review, not a tool-call limit |
 | `backgroundReview.timeoutMs` | Total background model-loop budget in milliseconds; default 120000 (120 seconds). Cancellation still waits for writes that have already started to settle |
@@ -179,7 +181,7 @@ global: { format: 2, tables: { memory, user }, seqHighWater: { memory, user } }
 
 The original v1 tables remain as an upgrade recovery copy; subsequent reads use the v2 snapshot. Sequence high-water marks survive deletion and reload so an old proposal cannot acquire a new entry's identity. Existing v2 snapshots without those marks are accepted; retained proposal pins also reserve their sequence identities.
 
-A separate `hermes_memory_runtime.json` stores review claims, outcomes, and pending proposals. Runtime access and recovery require ownership of the main unit, so a second plugin instance cannot take only the metadata unit. On reload, unfinished work is marked interrupted. An approval with an uncertain outcome is not automatically replayed. Any publication error stops further writes until reload and inspection.
+A separate `hermes_memory_runtime.json` stores review claims, outcomes, the first-use acknowledgement (`reviewAcknowledged`), and pending proposals. Runtime access and recovery require ownership of the main unit, so a second plugin instance cannot take only the metadata unit. On reload, unfinished work is marked interrupted. An approval with an uncertain outcome is not automatically replayed. Any publication error stops further writes until reload and inspection.
 
 ### Select storage protection
 

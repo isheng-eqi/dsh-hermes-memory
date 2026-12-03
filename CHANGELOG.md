@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Address [#30](https://github.com/isheng-eqi/dsh-hermes-memory/issues/30): add the three-state background-review acknowledgement agreed for [#26](https://github.com/isheng-eqi/dsh-hermes-memory/issues/26) point 3. A fresh snapshot with no explicit `backgroundReview.enabled` starts as `awaiting-acknowledgement`, sends zero review requests, and shows a one-time Memory panel confirmation with **Enable** / **Keep off**. The decision is stored as typed `reviewAcknowledged` metadata beside `pending` / `reviews` and fails closed to unset; explicit config wins; snapshots that already contain review records migrate to acknowledged (`source: migration`). The status payload and Memory panel expose the acknowledgement source (`source` / `at`) and mark a migrated auto-enable. Thanks to [@kuangmi-bit](https://github.com/kuangmi-bit) for the design.
 - Disclose in both README install notices that each background review sends the available conversation text up to the triggering turn (user messages, assistant replies, and text from tool results) and saved context from enabled memory banks to the review model, and that a separately configured review provider receives that content. Thanks to [@crwvrosenblum](https://github.com/crwvrosenblum) for the documentation in [PR #28](https://github.com/isheng-eqi/dsh-hermes-memory/pull/28).
 
 ## 2.1.0 — 2026-11-27
