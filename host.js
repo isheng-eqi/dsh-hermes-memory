@@ -760,7 +760,8 @@ function createReviewScheduler({ ctx, projection, settings, enabledBanks, claimR
   return {
     status: () => {
       const state = stateOf()
-      const base = { ...last, enabled: state.enabled, acknowledged: state.acknowledged, interval: settings.interval, active: active.size }
+      const base = { ...last, enabled: state.enabled, acknowledged: state.acknowledged, interval: settings.interval, active: active.size,
+        source: state.source ?? null, at: state.at ?? null }
       if (!nativeCancellation) return { ...base, status: 'unavailable', error: 'supported-native-install-only: dynamic sandbox has no native AbortController' }
       if (!state.known || !state.acknowledged) return { ...base, status: 'awaiting-acknowledgement', error: null }
       if (!state.enabled) return { ...base, status: 'disabled', error: null }

@@ -335,6 +335,39 @@ test('static: review acknowledgement banner is localized', async () => {
   h.dispose()
 })
 
+test('static: migrated review acknowledgement shows the migration marker', async () => {
+  const payload = { ...list(), backgroundReview: { enabled: true, acknowledged: true, interval: 10, status: 'idle', source: 'migration', at: '2026-01-01T00:00:00.000Z' } }
+  const h = fixture(async () => response(payload))
+  h.show()
+  await tick()
+  const tree = h.render()
+  assert.match(text(tree), /后台复盘 · 每 10 轮用户对话 · 等待下一次复盘/)
+  assert.match(text(tree), /升级后自动开启，可在配置里写 enabled: false 关闭/)
+  h.dispose()
+})
+
+test('static: owner review acknowledgement has no migration marker', async () => {
+  const payload = { ...list(), backgroundReview: { enabled: true, acknowledged: true, interval: 10, status: 'idle', source: 'owner-ui', at: '2026-01-01T00:00:00.000Z' } }
+  const h = fixture(async () => response(payload))
+  h.show()
+  await tick()
+  const tree = h.render()
+  assert.match(text(tree), /后台复盘 · 每 10 轮用户对话 · 等待下一次复盘/)
+  assert.doesNotMatch(text(tree), /升级后自动开启/)
+  h.dispose()
+})
+
+test('static: review migration marker is localized', async () => {
+  const payload = { ...list(), backgroundReview: { enabled: true, acknowledged: true, interval: 10, status: 'idle', source: 'migration', at: '2026-01-01T00:00:00.000Z' } }
+  const h = fixture(async () => response(payload), false, { locale: localeService('en') })
+  h.show()
+  await tick()
+  const tree = h.render()
+  assert.match(text(tree), /auto-enabled after upgrade/)
+  assert.deepEqual(visibleStrings(tree).filter(value => HAN.test(value)), [])
+  h.dispose()
+})
+
 test('static: failed add/edit retain the draft and editor; successful retry clears them', async () => {
   let succeed = false
   const h = fixture(async (_path, init) => JSON.parse(init.body).action === 'list'

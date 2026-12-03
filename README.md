@@ -90,7 +90,7 @@ backgroundReview:
   enabled: false
 ```
 
-新安装且配置没有显式写 `backgroundReview.enabled` 时，后台复盘处于「待确认」状态：不发出任何复盘请求，记忆面板显示一次确认横幅，可在「开启」与「保持关闭」之间选择。选择记录在运行时元数据的 `reviewAcknowledged`（`decision` / `at` / `source`），不会新增存储文件；重复提交只更新时间和来源，不产生第二条记录。显式配置优先于该记录：`enabled: true` 直接开启，`enabled: false` 直接关闭，两者都不会写确认记录。已有复盘记录的旧快照升级时自动视为已确认（`source: migration`），避免升级后静默停跑。无面板的 headless 部署请用显式 `enabled: true` / `false` 表态。
+新安装且配置没有显式写 `backgroundReview.enabled` 时，后台复盘处于「待确认」状态：不发出任何复盘请求，记忆面板显示一次确认横幅，可在「开启」与「保持关闭」之间选择。选择记录在运行时元数据的 `reviewAcknowledged`（`decision` / `at` / `source`），不会新增存储文件；重复提交只更新时间和来源，不产生第二条记录。显式配置优先于该记录：`enabled: true` 直接开启，`enabled: false` 直接关闭，两者都不会写确认记录。已有复盘记录的旧快照升级时自动视为已确认（`source: migration`），避免升级后静默停跑；状态接口和记忆面板会显示确认来源，迁移自动开启会带提示。无面板的 headless 部署请用显式 `enabled: true` / `false` 表态。
 
 **建议为后台复盘单独选择经过验证的低成本工具模型，避免无意中沿用昂贵的前台模型。** 在同一插件条目中同时配置 `provider` 与 `model`：
 

@@ -1181,6 +1181,8 @@ test('static: panel acknowledgement on persists, is idempotent, and enables one 
   const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
   assert.equal(listed.value.backgroundReview.enabled, true)
   assert.equal(listed.value.backgroundReview.acknowledged, true)
+  assert.equal(listed.value.backgroundReview.source, 'owner-ui')
+  assert.match(listed.value.backgroundReview.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
 })
 
 test('static: panel keep-off persists, suppresses the banner, and sends zero review requests', async t => {
@@ -1252,11 +1254,37 @@ test('static: upgrade with existing review records migrates to acknowledged and 
   assert.equal(listed.status, 200)
   assert.equal(listed.value.backgroundReview.status, 'idle')
   assert.equal(listed.value.backgroundReview.enabled, true)
+  assert.equal(listed.value.backgroundReview.source, 'migration')
+  assert.match(listed.value.backgroundReview.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
   assert.deepEqual(h.runtime().global.reviewAcknowledged.decision, 'on')
   assert.equal(h.runtime().global.reviewAcknowledged.source, 'migration')
   await completeTurn(h, 1)
   assert.equal(llm.prepareCalls.length, 1)
   assert.equal(llm.requests.length, 1)
+})
+
+test('static: migrated acknowledgement source survives reload and owner enable replaces it', async t => {
+  const initialRuntime = { format: 1, pending: {}, reviews: {
+    'session:legacy': { sessionId: 'legacy', turn: 10, status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z' },
+  } }
+  const first = await mount(t, 'static', { llm: scriptedLlm(['Nothing to save.']), config: { backgroundReview: { interval: 1 } }, runtime: initialRuntime })
+  const beforeReload = await first.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(beforeReload.value.backgroundReview.source, 'migration')
+  const migratedAt = beforeReload.value.backgroundReview.at
+  assert.match(migratedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+  const saved = first.runtime().global
+  await first.dispose()
+
+  const reloaded = await mount(t, 'static', { llm: scriptedLlm(['Nothing to save.']), config: { backgroundReview: { interval: 1 } }, runtime: saved })
+  const afterReload = await reloaded.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(afterReload.value.backgroundReview.source, 'migration')
+  assert.equal(afterReload.value.backgroundReview.at, migratedAt)
+
+  const enabled = await reloaded.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'on' } })
+  assert.equal(enabled.status, 200)
+  const ownerListed = await reloaded.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(ownerListed.value.backgroundReview.source, 'owner-ui')
+  assert.match(ownerListed.value.backgroundReview.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
 })
 
 test('static: null enabled behaves like unset and still migrates review history', async t => {
