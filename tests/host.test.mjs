@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { activateHost, projectionFixture, canonicalMemory, timers } from './host-fixture.mjs'
+import { Config } from '../lib/index.js'
 
 const clone = value => structuredClone(value)
 const deferred = () => {
@@ -699,11 +700,12 @@ for (const mode of ['static', 'dynamic']) {
 }
 
 function scriptedLlm(responses) {
-  const requests = []
+  const requests = [], prepareCalls = []
   let index = 0
   return {
-    requests,
+    requests, prepareCalls,
     async prepareCall(config, signal) {
+      prepareCalls.push({ config, signal })
       return { config, async *stream(request) {
         requests.push(request)
         const response = responses[index++] ?? 'Nothing to save.'
@@ -730,7 +732,7 @@ for (const [label, source] of [
 ]) {
   test(`static: review excludes ${label} plugin snapshots from evidence`, async t => {
     const llm = scriptedLlm(['Nothing to save.'])
-    const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+    const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
     const originalDerive = h.session.deriveMessages.bind(h.session)
     h.session.deriveMessages = () => [
       { role: 'user', source, content: [{ type: 'text', text: '<hermes-memory-snapshot>legacy snapshot must stay out</hermes-memory-snapshot>' }] },
@@ -743,7 +745,7 @@ for (const [label, source] of [
 
 test('static: background review runs at ten real user turns, independent of direct writes, and uses an isolated transcript', async t => {
   const llm = scriptedLlm([memoryToolCall('save-1', 'memory', [{ action: 'add', content: 'Synthetic stable environment fact' }]), 'Saved.', 'Nothing to save.'])
-  const h = await mount(t, 'static', { llm })
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true } } })
   for (let turn = 1; turn <= 20; turn++) {
     if (turn === 9) await h.call('memory', { action: 'add', content: 'A main model write does not reset the review interval' })
     await completeTurn(h, turn)
@@ -763,7 +765,7 @@ test('static: background review runs at ten real user turns, independent of dire
 })
 
 test('static: review ignores interrupted, empty, aborted and plugin-origin turns; missing LLM is explicit and deduplicated', async t => {
-  const h = await mount(t, 'static', { config: { backgroundReview: { interval: 1 } } })
+  const h = await mount(t, 'static', { config: { backgroundReview: { enabled: true, interval: 1 } } })
   await completeTurn(h, 1, { interrupted: true })
   await completeTurn(h, 2, { text: '' })
   await completeTurn(h, 3, { reason: 'aborted' })
@@ -780,7 +782,7 @@ test('static: review ignores interrupted, empty, aborted and plugin-origin turns
 
 test('static: review failures consume their durable slot and retry only at a later cycle', async t => {
   const llm = scriptedLlm([async function* () { throw new Error('synthetic model unavailable') }, 'Nothing to save.'])
-  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
   await completeTurn(h, 1)
   assert.equal(llm.requests.length, 1)
   await h.emit('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -791,7 +793,7 @@ test('static: review failures consume their durable slot and retry only at a lat
 
 test('static: background patch stages an atomic durable proposal, and approval is explicit and single-use', async t => {
   const llm = scriptedLlm([memoryToolCall('patch-1', 'memory', [{ action: 'patch', old_text: 'Windows', content: 'Linux' }, { action: 'add', content: 'Another durable fact' }]), 'Proposed.'])
-  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
   await h.call('memory', { action: 'add', content: 'Environment uses Windows.' })
   await completeTurn(h, 1)
   assert.deepEqual((await h.call('memory_list')).memory, ['Environment uses Windows.'])
@@ -809,7 +811,7 @@ test('static: background patch stages an atomic durable proposal, and approval i
 
 test('static: typography-matched removal pins the whole original entry and refuses stale approval', async t => {
   const llm = scriptedLlm([memoryToolCall('remove-1', 'memory', [{ action: 'remove', old_text: 'User uses "Windows".' }]), 'Proposed.'])
-  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
   await h.call('memory', { action: 'add', content: 'User uses “Windows”.' })
   await completeTurn(h, 1)
   const proposal = (await h.call('memory_pending', { action: 'list' })).pending[0]
@@ -826,7 +828,7 @@ test('static: approval pins and mutation targets share one resolved entry, and o
     memoryToolCall('remove-mismatch', 'memory', [{ action: 'remove', old_text: 'Anchor', matched_entry: 'Victim' }]),
     'Stopped.',
   ])
-  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
   await h.call('memory', { action: 'add', content: 'Anchor' })
   await h.call('memory', { action: 'add', content: 'Victim' })
   await completeTurn(h, 1)
@@ -995,7 +997,7 @@ test('static: unload aborts and drains a review before closing either storage un
     await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }))
     yield { type: 'finish', reason: { kind: 'aborted' } }
   }])
-  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
   await completeTurn(h, 1)
   await entered.promise
   const running = (await h.call('memory_debug')).backgroundReview
@@ -1059,7 +1061,7 @@ test('static: review model selection is explicit, inherits only when omitted, an
     await assert.rejects(mount(t, 'static', { config: { backgroundReview: config } }), /provider and model must be configured together/)
   }
   const inherited = scriptedLlm(['Nothing to save.'])
-  const h = await mount(t, 'static', { llm: inherited, config: { backgroundReview: { interval: 1 } } })
+  const h = await mount(t, 'static', { llm: inherited, config: { backgroundReview: { enabled: true, interval: 1 } } })
   const parent = { provider: 'foreground', model: 'large-model', maxTokens: 8192, reasoningEffort: 'high' }
   h.session.requestHeader = () => ({ config: parent })
   await completeTurn(h, 1)
@@ -1070,7 +1072,7 @@ test('static: review model selection is explicit, inherits only when omitted, an
   const selected = await mount(t, 'static', { llm: { async prepareCall(config) {
     attempts.push(clone(config))
     throw new Error('Synthetic review route unavailable')
-  } }, config: { backgroundReview: { interval: 1, provider: 'curation-provider', model: 'small-tool-model', maxIterations: 4 } } })
+  } }, config: { backgroundReview: { enabled: true, interval: 1, provider: 'curation-provider', model: 'small-tool-model', maxIterations: 4 } } })
   selected.session.requestHeader = () => ({ config: parent })
   await completeTurn(selected, 1)
   assert.equal(attempts.length, 1)
@@ -1084,7 +1086,7 @@ test('static: review model selection is explicit, inherits only when omitted, an
 test('static: route override discards route-specific controls, same route retains them, and flush precedes model billing', async t => {
   const flushed = []
   const llm = scriptedLlm(['Nothing to save.'])
-  const h = await mount(t, 'static', { llm, sessions: { async flush(session) { flushed.push(session.id); return true } }, config: { backgroundReview: { interval: 1, provider: 'override', model: 'target' } } })
+  const h = await mount(t, 'static', { llm, sessions: { async flush(session) { flushed.push(session.id); return true } }, config: { backgroundReview: { enabled: true, interval: 1, provider: 'override', model: 'target' } } })
   h.session.requestHeader = () => ({ config: { provider: 'parent', model: 'source', reasoningEffort: 'high', maxTokens: 10000, temperature: 0.2 } })
   await completeTurn(h, 1)
   assert.deepEqual(flushed, ['session-test'])
@@ -1094,13 +1096,13 @@ test('static: route override discards route-specific controls, same route retain
   assert.equal(llm.requests[0].temperature, 0.2)
   assert.equal(llm.requests[0].messages[0].source, undefined)
   const sameLlm = scriptedLlm(['Nothing to save.'])
-  const same = await mount(t, 'static', { llm: sameLlm, config: { backgroundReview: { interval: 1, provider: 'parent', model: 'source' } } })
+  const same = await mount(t, 'static', { llm: sameLlm, config: { backgroundReview: { enabled: true, interval: 1, provider: 'parent', model: 'source' } } })
   same.session.requestHeader = h.session.requestHeader
   await completeTurn(same, 1)
   assert.equal(sameLlm.requests[0].reasoningEffort, 'high')
   assert.equal(sameLlm.requests[0].maxTokens, 10000)
   const failedLlm = scriptedLlm([])
-  const failed = await mount(t, 'static', { llm: failedLlm, sessions: { async flush() { throw new Error('synthetic flush failed') } }, config: { backgroundReview: { interval: 1 } } })
+  const failed = await mount(t, 'static', { llm: failedLlm, sessions: { async flush() { throw new Error('synthetic flush failed') } }, config: { backgroundReview: { enabled: true, interval: 1 } } })
   await completeTurn(failed, 1)
   assert.equal(failedLlm.requests.length, 0)
   assert.match(failed.runtime().global.reviews['session:session-test'].error, /Session flush failed/)
@@ -1119,7 +1121,7 @@ test('static: review persists usage and toolCalls, clears stop on route override
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   ])
-  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1, provider: 'override', model: 'target' } } })
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1, provider: 'override', model: 'target' } } })
   h.session.requestHeader = () => ({ config: { provider: 'parent', model: 'source', stop: ['</tool>'] } })
   const originalDerive = h.session.deriveMessages.bind(h.session)
   h.session.deriveMessages = () => [
@@ -1135,4 +1137,183 @@ test('static: review persists usage and toolCalls, clears stop on route override
   const stats = await h.request('/hermes-memory/stats', { method: 'GET' })
   assert.equal(stats.value.backgroundReview.toolCalls, 1)
   assert.deepEqual(stats.value.backgroundReview.usage, { inputTokens: 150, outputTokens: 30, totalTokens: 180 })
+})
+
+test('config: backgroundReview.enabled is absent unless explicitly configured', () => {
+  const empty = Config({})
+  assert.equal(Object.hasOwn(empty.backgroundReview, 'enabled'), false)
+  assert.equal(Config({ backgroundReview: { enabled: true } }).backgroundReview.enabled, true)
+  assert.equal(Config({ backgroundReview: { enabled: false } }).backgroundReview.enabled, false)
+})
+
+test('static: fresh install awaits review acknowledgement and sends zero review requests', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm })
+  for (let turn = 1; turn <= 10; turn++) await completeTurn(h, turn)
+  assert.equal(llm.prepareCalls.length, 0)
+  assert.equal(llm.requests.length, 0)
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.status, 200)
+  assert.equal(listed.value.backgroundReview.status, 'awaiting-acknowledgement')
+  assert.equal(listed.value.backgroundReview.enabled, false)
+  assert.equal(listed.value.backgroundReview.acknowledged, false)
+  assert.equal(h.runtime().global?.reviewAcknowledged, undefined)
+})
+
+test('static: panel acknowledgement on persists, is idempotent, and enables one review', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+  await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 0)
+  const first = await h.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'on' } })
+  assert.equal(first.status, 200)
+  const firstRecord = h.runtime().global.reviewAcknowledged
+  assert.equal(firstRecord.decision, 'on')
+  assert.equal(firstRecord.source, 'owner-ui')
+  assert.match(firstRecord.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+  const second = await h.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'on' } })
+  assert.equal(second.status, 200)
+  assert.equal(Object.keys(h.runtime().global).filter(key => key === 'reviewAcknowledged').length, 1)
+  assert.ok(Date.parse(h.runtime().global.reviewAcknowledged.at) >= Date.parse(firstRecord.at))
+  await completeTurn(h, 2)
+  assert.equal(llm.prepareCalls.length, 1)
+  assert.equal(llm.requests.length, 1)
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.value.backgroundReview.enabled, true)
+  assert.equal(listed.value.backgroundReview.acknowledged, true)
+  assert.equal(listed.value.backgroundReview.source, 'owner-ui')
+  assert.match(listed.value.backgroundReview.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+})
+
+test('static: panel keep-off persists, suppresses the banner, and sends zero review requests', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } } })
+  await completeTurn(h, 1)
+  const ack = await h.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'off' } })
+  assert.equal(ack.status, 200)
+  assert.equal(h.runtime().global.reviewAcknowledged.decision, 'off')
+  await completeTurn(h, 2)
+  await completeTurn(h, 3)
+  assert.equal(llm.prepareCalls.length, 0)
+  assert.equal(llm.requests.length, 0)
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.value.backgroundReview.status, 'disabled')
+  assert.equal(listed.value.backgroundReview.enabled, false)
+  assert.equal(listed.value.backgroundReview.acknowledged, true)
+  const invalid = await h.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'maybe' } })
+  assert.equal(invalid.status, 400)
+  // D3: "keep off" survives a plugin restart and still sends no requests.
+  const saved = h.runtime().global
+  await h.dispose()
+  const reloadedLlm = scriptedLlm(['Nothing to save.'])
+  const reloaded = await mount(t, 'static', { llm: reloadedLlm, config: { backgroundReview: { interval: 1 } }, runtime: saved })
+  const debug = await reloaded.call('memory_debug')
+  assert.equal(debug.backgroundReview.status, 'disabled')
+  assert.equal(debug.backgroundReview.acknowledged, true)
+  await completeTurn(reloaded, 1)
+  await completeTurn(reloaded, 2)
+  assert.equal(reloadedLlm.prepareCalls.length, 0)
+  const reloadedList = await reloaded.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(reloadedList.value.backgroundReview.status, 'disabled')
+})
+
+test('static: explicit enabled true skips acknowledgement records and keeps the previous review schedule', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: true, interval: 1 } } })
+  await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 1)
+  assert.equal(llm.requests.length, 1)
+  assert.equal(h.runtime().global.reviewAcknowledged, undefined)
+})
+
+test('static: explicit enabled false overrides a persisted acknowledgement record', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', {
+    llm, config: { backgroundReview: { enabled: false, interval: 1 } },
+    runtime: { format: 1, pending: {}, reviews: {}, reviewAcknowledged: { decision: 'on', at: '2026-01-01T00:00:00.000Z', source: 'owner-ui' } },
+  })
+  await completeTurn(h, 1)
+  await completeTurn(h, 2)
+  assert.equal(llm.prepareCalls.length, 0)
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.value.backgroundReview.status, 'disabled')
+  assert.equal(listed.value.backgroundReview.enabled, false)
+  assert.equal(listed.value.backgroundReview.acknowledged, true)
+  const stats = await h.request('/hermes-memory/stats', { method: 'GET' })
+  assert.equal(stats.value.backgroundReview.status, 'disabled')
+})
+
+test('static: upgrade with existing review records migrates to acknowledged and keeps reviews running', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } }, runtime: {
+    format: 1, pending: {}, reviews: {
+      'session:legacy': { sessionId: 'legacy', turn: 10, status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z' },
+    },
+  } })
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.status, 200)
+  assert.equal(listed.value.backgroundReview.status, 'idle')
+  assert.equal(listed.value.backgroundReview.enabled, true)
+  assert.equal(listed.value.backgroundReview.source, 'migration')
+  assert.match(listed.value.backgroundReview.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+  assert.deepEqual(h.runtime().global.reviewAcknowledged.decision, 'on')
+  assert.equal(h.runtime().global.reviewAcknowledged.source, 'migration')
+  await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 1)
+  assert.equal(llm.requests.length, 1)
+})
+
+test('static: migrated acknowledgement source survives reload and owner enable replaces it', async t => {
+  const initialRuntime = { format: 1, pending: {}, reviews: {
+    'session:legacy': { sessionId: 'legacy', turn: 10, status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z' },
+  } }
+  const first = await mount(t, 'static', { llm: scriptedLlm(['Nothing to save.']), config: { backgroundReview: { interval: 1 } }, runtime: initialRuntime })
+  const beforeReload = await first.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(beforeReload.value.backgroundReview.source, 'migration')
+  const migratedAt = beforeReload.value.backgroundReview.at
+  assert.match(migratedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+  const saved = first.runtime().global
+  await first.dispose()
+
+  const reloaded = await mount(t, 'static', { llm: scriptedLlm(['Nothing to save.']), config: { backgroundReview: { interval: 1 } }, runtime: saved })
+  const afterReload = await reloaded.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(afterReload.value.backgroundReview.source, 'migration')
+  assert.equal(afterReload.value.backgroundReview.at, migratedAt)
+
+  const enabled = await reloaded.request('/hermes-memory/ops', { body: { action: 'acknowledge-review', decision: 'on' } })
+  assert.equal(enabled.status, 200)
+  const ownerListed = await reloaded.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(ownerListed.value.backgroundReview.source, 'owner-ui')
+  assert.match(ownerListed.value.backgroundReview.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+})
+
+test('static: null enabled behaves like unset and still migrates review history', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { enabled: null, interval: 1 } }, runtime: {
+    format: 1, pending: {}, reviews: {
+      'session:legacy': { sessionId: 'legacy', turn: 10, status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z' },
+    },
+  } })
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.value.backgroundReview.enabled, true)
+  assert.equal(h.runtime().global.reviewAcknowledged.source, 'migration')
+  await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 1)
+})
+
+test('static: malformed acknowledgement is dropped, stays unset even with review history, and persists the cleanup', async t => {
+  const llm = scriptedLlm(['Nothing to save.'])
+  const h = await mount(t, 'static', { llm, config: { backgroundReview: { interval: 1 } }, runtime: {
+    format: 1, pending: {}, reviews: {
+      'session:legacy': { sessionId: 'legacy', turn: 10, status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z' },
+    }, reviewAcknowledged: { decision: 'yes', at: 'not-a-date', source: 'owner-ui' },
+  } })
+  const listed = await h.request('/hermes-memory/ops', { body: { action: 'list' } })
+  assert.equal(listed.status, 200)
+  assert.equal(listed.value.backgroundReview.status, 'awaiting-acknowledgement')
+  assert.equal(h.runtime().global.reviewAcknowledged, undefined)
+  assert.ok(h.runtime().global.reviews['session:legacy'])
+  await completeTurn(h, 1)
+  assert.equal(llm.prepareCalls.length, 0)
+  assert.equal(llm.requests.length, 0)
 })

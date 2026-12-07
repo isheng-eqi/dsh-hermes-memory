@@ -108,7 +108,7 @@ export async function characterize(options = optionsFrom([]), { streamFactory = 
       }
     }
     try {
-      await apply(ctx, { nudgeInterval: 0, backgroundReview: { interval: 1, timeoutMs: reviewTimeoutMs } })
+      await apply(ctx, { nudgeInterval: 0, backgroundReview: { enabled: true, interval: 1, timeoutMs: reviewTimeoutMs } })
       debugTool = tools.get('memory_debug')
       const participants = Array.from({ length: sessions }, (_, i) => projections.session(`load-${i}`))
       for (let turn = 1; turn <= rounds; turn++) {

@@ -54,7 +54,7 @@ test('real host: ten durable turns -> isolated LLM -> JSON commit -> reopen -> f
     ctx.llm.registerAdapter(['synthetic-e2e'], new ReviewAdapter())
     ctx.provide('tools', { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } })
     ctx.provide('webServer', { register: () => () => {} })
-    await ctx.plugin(plugin, {})
+    await ctx.plugin(plugin, { backgroundReview: { enabled: true } })
     return { ctx, tools }
   }
   const first = await mount()
