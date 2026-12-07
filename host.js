@@ -784,7 +784,15 @@ function createReviewScheduler({ ctx, projection, settings, enabledBanks, claimR
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const copy = value => JSON.parse(JSON.stringify(value))
 const banks = ['memory', 'user']
-const isoTime = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))
+const isoTime = value => {
+  if (typeof value !== 'string') return false
+  const match = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!match || !Number.isFinite(Date.parse(value))) return false
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1) return false
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+}
 const reviewAckSources = ['owner-ui', 'migration']
 const validReviewAcknowledged = value => isObject(value)
   && (value.decision === 'on' || value.decision === 'off')
