@@ -118,6 +118,19 @@ test('malformed metadata, non-ISO cutoffs and invalid allowances fail before any
   for (const maxDetailed of [-1, 0.1, Infinity, '2', 10001]) assert.throws(() => compactRuntime(empty(), { ...options, maxDetailed }), /maxDetailed/)
 })
 
+test('invalid calendar cutoff dates throw while valid leap-day offset with fractional seconds compacts by instant', () => {
+  const data = empty()
+  data.pending.beforeLeap = proposal('beforeLeap', 'approved', '2024-02-29T06:00:00.000Z')
+  data.pending.afterLeap = proposal('afterLeap', 'approved', '2024-02-29T12:00:00.000Z')
+  for (const before of ['2026-02-30T00:00:00.000Z', '2023-02-29T00:00:00Z', '2026-04-31T12:00:00.123+05:30', '2024-02-30T12:00:00.123-08:00']) assert.throws(() => compactRuntime(data, { ...options, before }), /ISO/)
+  const leapBefore = '2024-02-29T12:00:00.123+05:30'
+  const { data: compacted, summary } = compactRuntime(data, { ...options, before: leapBefore })
+  assert.equal(summary.before, leapBefore)
+  assert.equal(summary.compactedProposals, 1)
+  assert.equal(compacted.pending.beforeLeap.compacted, true)
+  assert.equal(compacted.pending.afterLeap.compacted, undefined)
+})
+
 test('export uses authoritative v2 records, preserves full bookkeeping and has no public-list cap', () => {
   const tables = { memory: {}, user: { preference: record('用户😀 preference', 1) } }
   for (let i = 130; i > 0; i--) tables.memory['r' + i] = record('Synthetic ' + i, i)
